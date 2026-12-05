@@ -1,0 +1,60 @@
+# SwiftLint for the native app and PortcullisKit. Run with `ios/scripts/lint.sh`.
+# The version is pinned by the SwiftLintPlugins dependency in PortcullisKit/Package.swift.
+included:
+  - Portcullis
+  - PortcullisKit/Package.swift
+  - PortcullisKit/Sources
+  - PortcullisKit/Tests
+
+excluded:
+  # Third-party code, kept as upstream wrote it.
+  - PortcullisKit/Sources/PortcullisDevice/Vendor
+
+disabled_rules:
+  # SwiftUI code mixes closure arguments and a trailing closure on purpose.
+  - multiple_closures_with_trailing_closure
+  # `String(decoding:as:)` is used where lossy decoding is intended.
+  - optional_data_string_conversion
+
+line_length:
+  warning: 160
+  error: 200
+  ignores_urls: true
+
+identifier_name:
+  # Short names (`t`, `ms`, `ca`) are idiomatic here.
+  min_length: 1
+  # Wire-format fields keep their snake_case names.
+  allowed_symbols: ["_"]
+
+trailing_comma:
+  mandatory_comma: true
+
+opening_brace:
+  ignore_multiline_statement_conditions: true
+  ignore_multiline_function_signatures: true
+  ignore_multiline_type_headers: true
+
+# The state machine reducers are large `switch` statements by design.
+cyclomatic_complexity:
+  ignores_case_statements: true
+  warning: 20
+  error: 30
+
+large_tuple:
+  warning: 3
+  error: 4
+
+function_body_length:
+  warning: 80
+  error: 180
+
+function_parameter_count:
+  warning: 7
+
+file_length:
+  warning: 650
+
+type_body_length:
+  warning: 400
+  error: 500

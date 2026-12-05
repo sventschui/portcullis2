@@ -1,0 +1,82 @@
+{
+  "valid_requests": [
+    {
+      "v": 1,
+      "request_id": "r1",
+      "operation": "session.open",
+      "payload": {}
+    },
+    {
+      "v": 1,
+      "request_id": "r2",
+      "operation": "wifi.configure",
+      "operation_id": "op-1",
+      "payload": {
+        "ssid": "home",
+        "password": "correct horse",
+        "country": "CH"
+      }
+    },
+    {
+      "v": 1,
+      "request_id": "r3",
+      "operation": "clock.set",
+      "payload": {
+        "unix_ms": 1800000000000
+      }
+    },
+    {
+      "v": 1,
+      "request_id": "r4",
+      "operation": "operation.get",
+      "payload": {
+        "operation_id": "op-1"
+      }
+    }
+  ],
+  "invalid_requests": [
+    {
+      "v": 2,
+      "request_id": "r1",
+      "operation": "session.open",
+      "payload": {}
+    },
+    {
+      "v": 1,
+      "request_id": "r1",
+      "operation": "unknown.op",
+      "payload": {}
+    },
+    {
+      "v": 1,
+      "request_id": "",
+      "operation": "session.open",
+      "payload": {}
+    },
+    {
+      "v": 1,
+      "request_id": "r1",
+      "operation": "setup.status",
+      "payload": {
+        "extra": 1
+      }
+    },
+    {
+      "v": 1,
+      "request_id": "r1",
+      "operation": "wifi.configure",
+      "payload": {
+        "ssid": "",
+        "password": ""
+      }
+    },
+    {
+      "v": 1,
+      "request_id": "r1",
+      "operation": "clock.set",
+      "payload": {
+        "unix_ms": 5
+      }
+    }
+  ]
+}

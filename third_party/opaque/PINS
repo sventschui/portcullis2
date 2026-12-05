@@ -1,0 +1,12 @@
+# Pinned sources for the OPAQUE (RFC 9807) implementation shared by the Pi and the iOS app.
+# Sourced by the scripts in this directory. Change a pin only together with a re-run of
+# `sh rfc9807-vectors.sh` and the Python <-> Swift interop test (see README.md).
+LIBOPAQUE_REPO=https://github.com/stef/libopaque
+LIBOPAQUE_COMMIT=6e9ac92f9a2289679e04b0b0c5fdc307bb3de54e   # v1.0.1 + 4 commits (2025-06-24)
+LIBOPRF_REPO=https://github.com/stef/liboprf
+LIBOPRF_COMMIT=ba45204806daeb5b1b249d7b35ca0035cba3d641      # v0.9.4 (2026-02-23)
+SWIFT_SODIUM_REPO=https://github.com/jedisct1/swift-sodium
+SWIFT_SODIUM_COMMIT=cfd195c76882aa9b997560ca7cb95d72fbf5db00 # 0.11.0, Clibsodium.xcframework = libsodium 1.0.22
+# Python wrapper (pure Python, loads libopaque through ctypes) and its libsodium wrapper.
+PYTHON_OPAQUE_VERSION=1.0.0
+PYTHON_PYSODIUM_VERSION=0.7.18

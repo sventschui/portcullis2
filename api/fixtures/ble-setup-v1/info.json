@@ -1,0 +1,16 @@
+{
+  "valid": [
+    {
+      "name": "unowned with an open window",
+      "utf8": "{\"protocol_major\":1,\"protocol_minor\":0,\"mode\":\"setup\",\"device_id\":\"0199d0a4-5b6c-7d8e-9f00-112233445566\",\"window_id\":\"0199d0a4-6000-7000-8000-aabbccddeeff\",\"owned\":false,\"admission_remaining_seconds\":287,\"max_record_bytes\":4096}"
+    },
+    {
+      "name": "no window this boot",
+      "utf8": "{\"protocol_major\":1,\"protocol_minor\":0,\"mode\":\"setup\",\"device_id\":\"0199d0a4-5b6c-7d8e-9f00-112233445566\",\"window_id\":null,\"owned\":false,\"admission_remaining_seconds\":0,\"max_record_bytes\":4096}"
+    }
+  ],
+  "invalid": [
+    "{\"protocol_major\":2,\"protocol_minor\":0,\"mode\":\"setup\",\"device_id\":\"x\",\"window_id\":null,\"owned\":false,\"admission_remaining_seconds\":0,\"max_record_bytes\":4096}",
+    "{\"protocol_major\":1,\"protocol_minor\":0,\"mode\":\"setup\",\"device_id\":\"x\",\"window_id\":null,\"owned\":false,\"admission_remaining_seconds\":-1,\"max_record_bytes\":4096}"
+  ]
+}

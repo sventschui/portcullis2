@@ -1,0 +1,33 @@
+name: iOS checks
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  native-app:
+    name: Native app (ios/)
+    runs-on: macos-26
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: ios
+    steps:
+      - uses: actions/checkout@v7
+      - name: SwiftLint
+        run: |
+          swift package --package-path PortcullisKit resolve
+          scripts/lint.sh --reporter github-actions-logging
+      - name: PortcullisKit tests on the simulator (Swift Testing + device XCTests)
+        working-directory: ios/PortcullisKit
+        run: |
+          xcodebuild test -scheme PortcullisKit-Package -skipPackagePluginValidation -skipMacroValidation \
+            -destination 'platform=iOS Simulator,name=iPhone 17'
+      - name: Build the app
+        run: |
+          xcodebuild build -project Portcullis.xcodeproj -scheme Portcullis -skipPackagePluginValidation \
+            -skipMacroValidation -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO
