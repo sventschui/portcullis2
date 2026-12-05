@@ -238,7 +238,7 @@ private struct ControlContent: View {
   private func content(_ data: Status, _ control: ControlCommand) -> some View {
     let presentation = ProtectionPresentation(data)
     let busy = control.busy
-    let submit = { (operation: ControlOperation, options: ControlOptions) -> Void in
+    let submit = { (operation: ControlOperation, options: ControlOptions) in
       _ = Task { await control.submit(operation, options, status: data) }
     }
     ScreenScroll(refresh: { await status.refetch() }) {

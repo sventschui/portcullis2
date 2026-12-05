@@ -2,11 +2,22 @@ name: iOS checks
 
 on:
   push:
+    branches: [main]
+    paths: &paths
+      - "ios/**"
+      - "api/**"
+      - ".github/workflows/ios.yml"
   pull_request:
+    paths: *paths
   workflow_dispatch:
 
 permissions:
   contents: read
+
+# A new commit on a PR supersedes the run for the previous one (macOS minutes are expensive).
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   native-app:
