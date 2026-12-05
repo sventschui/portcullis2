@@ -1,0 +1,45 @@
+{
+  "description": "Fragment layout: kind(u8) message_id(u16) fragment_index(u16) fragment_count(u16) total_bytes(u16), big-endian, then payload.",
+  "valid": [
+    {
+      "name": "single handshake fragment",
+      "fragment_size": 244,
+      "kind": 1,
+      "message_id": 258,
+      "payload_hex": "6162",
+      "fragments_hex": [
+        "0101020000000100026162"
+      ]
+    },
+    {
+      "name": "empty transport record",
+      "fragment_size": 244,
+      "kind": 2,
+      "message_id": 1,
+      "payload_hex": "",
+      "fragments_hex": [
+        "020001000000010000"
+      ]
+    },
+    {
+      "name": "three fragments",
+      "fragment_size": 12,
+      "kind": 2,
+      "message_id": 5,
+      "payload_hex": "000102030405060708",
+      "fragments_hex": [
+        "020005000000030009000102",
+        "020005000100030009030405",
+        "020005000200030009060708"
+      ]
+    }
+  ],
+  "invalid_fragments_hex": [
+    "",
+    "0100",
+    "090001000000010000",
+    "010001000000000000",
+    "010001000100010000",
+    "010001000000011001"
+  ]
+}

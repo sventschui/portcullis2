@@ -1,0 +1,104 @@
+require "base64"
+require "fileutils"
+require "tmpdir"
+
+default_platform(:ios)
+
+APP_ID = "com.sventschui.portcullis"
+TEAM_ID = "P6569F3JJT"
+TARGET = "Portcullis"
+
+# Signing is manual and comes from secrets (see ios/README.md, "Releasing to TestFlight"):
+#   IOS_DIST_CERT_P12_BASE64, IOS_DIST_CERT_PASSWORD  Apple Distribution certificate + private key
+#   IOS_APPSTORE_PROFILE_BASE64                       App Store provisioning profile for APP_ID
+#   ASC_KEY_ID, ASC_ISSUER_ID, ASC_KEY_P8_BASE64      App Store Connect API key (Developer role)
+# The API key only reads the latest TestFlight build number and uploads; it never touches certificates.
+
+platform :ios do
+  desc "Build a signed App Store archive and upload it to TestFlight (CI only)"
+  lane :beta do
+    # setup_ci replaces the default keychain and the project is switched to manual signing:
+    # neither should happen on a developer Mac.
+    UI.user_error!("The beta lane runs on CI only (it replaces the default keychain)") unless is_ci
+
+    # Ruby code in a Fastfile runs from ios/fastlane; use absolute paths for everything.
+    ios_dir = File.expand_path("..", Dir.pwd)
+    project = File.join(ios_dir, "Portcullis.xcodeproj")
+    pbxproj = File.join(project, "project.pbxproj")
+    original_pbxproj = File.read(pbxproj)
+    secrets_dir = Dir.mktmpdir("signing")
+
+    setup_ci # temporary keychain, exported as MATCH_KEYCHAIN_NAME / MATCH_KEYCHAIN_PASSWORD
+
+    cert_path = File.join(secrets_dir, "distribution.p12")
+    profile_path = File.join(secrets_dir, "appstore.mobileprovision")
+    File.binwrite(cert_path, Base64.decode64(ENV.fetch("IOS_DIST_CERT_P12_BASE64")))
+    File.binwrite(profile_path, Base64.decode64(ENV.fetch("IOS_APPSTORE_PROFILE_BASE64")))
+
+    import_certificate(
+      certificate_path: cert_path,
+      certificate_password: ENV.fetch("IOS_DIST_CERT_PASSWORD"),
+      keychain_name: ENV.fetch("MATCH_KEYCHAIN_NAME"),
+      keychain_password: ENV.fetch("MATCH_KEYCHAIN_PASSWORD", "")
+    )
+
+    profile = FastlaneCore::ProvisioningProfile.parse(profile_path)
+    profile_app_id = profile.dig("Entitlements", "application-identifier")
+    unless profile_app_id == "#{TEAM_ID}.#{APP_ID}"
+      UI.user_error!("Provisioning profile is for #{profile_app_id}, expected #{TEAM_ID}.#{APP_ID}")
+    end
+    profile_name = profile.fetch("Name")
+    install_provisioning_profile(path: profile_path)
+
+    update_code_signing_settings(
+      path: project,
+      use_automatic_signing: false,
+      team_id: TEAM_ID,
+      targets: [TARGET],
+      build_configurations: ["Release"],
+      code_sign_identity: "Apple Distribution",
+      profile_name: profile_name,
+      bundle_identifier: APP_ID
+    )
+
+    api_key = app_store_connect_api_key(
+      key_id: ENV.fetch("ASC_KEY_ID"),
+      issuer_id: ENV.fetch("ASC_ISSUER_ID"),
+      key_content: ENV.fetch("ASC_KEY_P8_BASE64"),
+      is_key_content_base64: true
+    )
+
+    # The Expo app ships under the same bundle identifier, so build numbers are shared with
+    # EAS uploads: always continue from whatever TestFlight has seen last.
+    build_number = latest_testflight_build_number(
+      api_key: api_key,
+      app_identifier: APP_ID,
+      initial_build_number: 0
+    ).to_i + 1
+    UI.message("Building #{APP_ID} build #{build_number}")
+
+    build_app(
+      project: project,
+      scheme: TARGET,
+      configuration: "Release",
+      clean: true,
+      output_directory: File.join(ios_dir, "build"),
+      export_method: "app-store",
+      export_options: {
+        signingStyle: "manual",
+        teamID: TEAM_ID,
+        provisioningProfiles: { APP_ID => profile_name }
+      },
+      # Same validation skips as the CI build in .github/workflows/ios.yml (SwiftLint plugin, macros).
+      xcargs: "CURRENT_PROJECT_VERSION=#{build_number} -skipPackagePluginValidation -skipMacroValidation"
+    )
+
+    upload_to_testflight(
+      api_key: api_key,
+      skip_waiting_for_build_processing: true
+    )
+  ensure
+    File.write(pbxproj, original_pbxproj) if original_pbxproj
+    FileUtils.rm_rf(secrets_dir) if secrets_dir
+  end
+end

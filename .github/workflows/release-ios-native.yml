@@ -1,0 +1,52 @@
+name: Release iOS (native)
+
+# Builds the SwiftUI app in ios/ and uploads it to TestFlight with fastlane (ios/fastlane/Fastfile).
+# Required secrets are listed in ios/README.md, "Releasing to TestFlight".
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-ios-native
+  cancel-in-progress: false
+
+jobs:
+  testflight:
+    name: Build and upload to TestFlight
+    runs-on: macos-26
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: ios
+    env:
+      FASTLANE_SKIP_UPDATE_CHECK: "1"
+      FASTLANE_HIDE_CHANGELOG: "1"
+      FASTLANE_XCODEBUILD_SETTINGS_TIMEOUT: "120"
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install fastlane if the runner image lacks it
+        run: command -v fastlane || brew install fastlane
+
+      - name: Build and upload
+        run: fastlane beta
+        env:
+          IOS_DIST_CERT_P12_BASE64: ${{ secrets.IOS_DIST_CERT_P12_BASE64 }}
+          IOS_DIST_CERT_PASSWORD: ${{ secrets.IOS_DIST_CERT_PASSWORD }}
+          IOS_APPSTORE_PROFILE_BASE64: ${{ secrets.IOS_APPSTORE_PROFILE_BASE64 }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8_BASE64: ${{ secrets.ASC_KEY_P8_BASE64 }}
+
+      - name: Keep the IPA and dSYMs
+        if: success()
+        uses: actions/upload-artifact@v7
+        with:
+          name: portcullis-ios-${{ github.run_number }}
+          path: |
+            ios/build/*.ipa
+            ios/build/*.dSYM.zip
+          retention-days: 30

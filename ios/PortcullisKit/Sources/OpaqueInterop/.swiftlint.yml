@@ -1,0 +1,4 @@
+# Failing loudly is fine here.
+disabled_rules:
+  - force_cast
+  - force_try

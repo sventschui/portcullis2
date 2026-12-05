@@ -1,0 +1,37 @@
+{
+    "daemonStatus": "ready",
+    "controlBootId": "0198b0b4-6a4e-7d3c-9a1f-2f6f1c1b7a10",
+    "controlRevision": 7,
+    "automationMode": "automatic",
+    "manualOverride": null,
+    "overrideExpiresAt": null,
+    "emergencyStopLatched": false,
+    "persistence": "healthy",
+    "recordingStatus": "idle",
+    "preyBlock": null,
+    "physicalState": "unlocked",
+    "actuatorMode": "logging",
+    "activeEventId": null,
+    "camera": "online",
+    "cameraRotate180": false,
+    "hailo": "online",
+    "detail": "Ready",
+    "inference": {
+        "backend": "hailo",
+        "fallbackReason": null,
+        "modelVersion": "yolov4-tiny-hailo8l-1",
+        "fresh": true,
+        "observationAgeMs": 42,
+        "framesPerSecond": 12.5,
+        "droppedFrames": 0
+    },
+    "timing": {
+        "physicalTimingValidated": false,
+        "automaticLockMissed": false,
+        "missedDeadlineCount": 0,
+        "fingerprint": "abc123"
+    },
+    "storage": { "freeBytes": 1000000, "mediaBytes": 0, "pressure": "normal" },
+    "version": "0.1.0",
+    "uptimeSeconds": 120
+}

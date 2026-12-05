@@ -1,0 +1,2662 @@
+openapi: 3.1.0
+info:
+  title: Portcullis API
+  version: 0.1.0
+  summary: Target API contract for the Portcullis smart cat flap
+  description: |
+    All timestamps are integer Unix milliseconds (UTC). Resource IDs are opaque, time-sortable
+    IDs; ordinary command idempotency keys specifically must be UUIDv7.
+    Every user is an administrator. Auth info, login, invite inspect/redeem and the OPAQUE
+    login exchange allow anonymous access.
+    The first administrator is claimed only through /setup/claim, using a
+    short-lived ticket the device issues over an authenticated BLE setup session;
+    there is no anonymous HTTP claim. All other operations require a validated
+    session. Restricted sessions may only inspect their session, change their
+    password, or log out.
+
+    All mutations require X-Portcullis-Client. If Origin is present, it must
+    exactly match the configured HTTPS origin. Native clients may omit Origin
+    but must still send the custom header. Cross-origin credentialed requests
+    and CORS preflights are denied. JSON request bodies are limited to 16 KiB;
+    larger bodies are rejected with 413 before they are parsed.
+
+    An ordinary control response of 202 means the intent was accepted into
+    boot-scoped memory, not that actuation has completed. Poll its command and
+    inspect live state for relay confirmation. Controller commands, overrides,
+    and idempotency bindings disappear on restart, which de-energizes and unlocks.
+servers:
+  - url: https://127.0.0.1:8443/api/v1
+    description: HTTPS origin for the installation
+    variables:
+      host:
+        default: catflap.example.com
+        description: Configured installation hostname, without a scheme or path
+security:
+  - sessionCookie: []
+tags:
+  - name: Authentication
+    description: Password login and server-side sessions
+  - name: Setup
+    description: First-owner claim with a BLE-issued setup ticket
+  - name: Users
+    description: Administrator accounts
+  - name: Invites
+    description: Single-use invite links that add a new user and let their phone trust this device
+  - name: Status
+    description: Live state and diagnostics
+  - name: Settings
+    description: Persisted installation settings
+  - name: Control
+    description: Boot-scoped intents, relay control, and emergency stop
+  - name: Events
+    description: Cat encounters and training feedback
+  - name: Media
+    description: Authenticated images and event playback
+  - name: Devices
+    description: Native APNs installations
+  - name: Live
+    description: Read-only WebSocket status snapshots
+paths:
+  /auth/info:
+    get:
+      tags: [Authentication]
+      operationId: getAuthInfo
+      summary: Inspect bootstrap availability and the current session
+      description: |
+        Available anonymously and to normal or restricted sessions. Returns
+        bootstrapAvailable, the installation's deviceId, opaqueReady and a nullable session.
+        opaqueReady is false when signed out, and for an account whose OPAQUE record has not been
+        created yet (it is created the next time the server sees the password). Missing, expired, revoked, or
+        invalid cookies produce session=null with 200, without exposing user
+        information. A valid cookie returns only its own user and password-change
+        requirements. If session validation or bootstrap state cannot be read,
+        return 503 rather than assuming the caller is signed out or setup is open.
+        Reading this endpoint never claims the installation.
+      security:
+        - {}
+        - sessionCookie: []
+      responses:
+        '200':
+          description: Bootstrap availability and the caller's validated session, if any
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthInfo'
+              examples:
+                unclaimed:
+                  value: {bootstrapAvailable: true, deviceId: 2f58a1c4-1d2e-4f00-9a7b-0c1d2e3f4a5b, opaqueReady: false, session: null}
+                signedOut:
+                  value: {bootstrapAvailable: false, deviceId: 2f58a1c4-1d2e-4f00-9a7b-0c1d2e3f4a5b, opaqueReady: false, session: null}
+                passwordChange:
+                  value:
+                    bootstrapAvailable: false
+                    deviceId: 2f58a1c4-1d2e-4f00-9a7b-0c1d2e3f4a5b
+                    opaqueReady: false
+                    session:
+                      user: {id: 01951c4c-0000-7000-8000-000000000001, username: cat}
+                      mustChangePassword: true
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /auth/login:
+    post:
+      tags: [Authentication]
+      operationId: login
+      summary: Log in and issue a session cookie
+      description: |
+        Verifies the password and rotates the session ID. Initial-password login
+        issues a restricted password-change session. Invalid credentials return
+        the same generic error regardless of whether the account exists.
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/ClientHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+      responses:
+        '200':
+          $ref: '#/components/responses/SessionIssued'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /auth/logout:
+    post:
+      tags: [Authentication]
+      operationId: logout
+      summary: Revoke the current session and clear its cookie
+      description: |
+        Allowed for restricted sessions. Retrying with an already revoked or
+        expired cookie returns 204 and clears the cookie again. An absent cookie
+        returns 401. This does not authorize access to any other protected route.
+      parameters:
+        - $ref: '#/components/parameters/ClientHeader'
+      responses:
+        '204':
+          description: Session revoked or already inactive
+          headers:
+            Set-Cookie:
+              description: Clear the host-only session cookie using Max-Age=0 and the same attributes
+              schema:
+                type: string
+              example: portcullis_session=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Strict
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /auth/change-password:
+    post:
+      tags: [Authentication]
+      operationId: changePassword
+      summary: Set or change the caller's password
+      description: |
+        Allowed for restricted sessions. currentPassword is always required.
+        Revokes every previous session and issues one replacement, unrestricted
+        session for the caller.
+      parameters:
+        - $ref: '#/components/parameters/ClientHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PasswordChangeRequest'
+      responses:
+        '200':
+          $ref: '#/components/responses/SessionIssued'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /auth/opaque/login/start:
+    post:
+      tags: [Authentication]
+      operationId: opaqueLoginStart
+      summary: Start an OPAQUE login to connect a new phone to an existing account
+      description: |
+        First message of an OPAQUE (RFC 9807, libopaque) login with username and password; the
+        password never leaves the phone. `ke1` is the phone's credential request. The response holds
+        a single-use `loginId` (kept in memory for 60 seconds; at most 64 are outstanding) and `ke2`.
+        The key exchange is bound to
+        `context = "portcullis/connect/v1" || deviceId || sha256(SubjectPublicKeyInfo of this
+        device's CA)` with identities `idU = username` (NFKC, trimmed, lower-cased) and
+        `idS = deviceId`. A phone that observed a different certificate chain computes a different
+        context and cannot verify `ke2`, so it aborts before sending `ke3`. Unknown users, and
+        accounts whose OPAQUE record does not exist yet, receive a `ke2` computed from a stable
+        fake record: the response cannot be told apart from a wrong password. Shares the login
+        rate limit (per address and per account).
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/ClientHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OpaqueLoginStartRequest'
+      responses:
+        '200':
+          description: Server credential response
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OpaqueLoginStartResponse'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /auth/opaque/login/finish:
+    post:
+      tags: [Authentication]
+      operationId: opaqueLoginFinish
+      summary: Finish an OPAQUE login and issue a session cookie
+      description: |
+        Verifies the phone's `ke3` for the `loginId` from the start call. The login state is
+        removed whatever the outcome, so each start allows one guess; a missing, expired or
+        reused `loginId` is rejected. On success issues a new session
+        (restricted when the account must change its password) and answers 204 with the session
+        cookie. With `signOutOtherPhones`, the user's other sessions are revoked and their push
+        registrations disabled in the same transaction; their next request fails with 401.
+        Rejected with 401 and code `OPAQUE_FAILED` when the exchange fails or the password
+        changed since the start call.
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/ClientHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OpaqueLoginFinishRequest'
+      responses:
+        '204':
+          description: Session issued
+          headers:
+            Set-Cookie:
+              $ref: '#/components/headers/SessionCookie'
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /users:
+    get:
+      tags: [Users]
+      operationId: listUsers
+      summary: List administrators without password material
+      responses:
+        '200':
+          description: All accounts; installation limit is 128 users
+          content:
+            application/json:
+              schema:
+                type: array
+                maxItems: 128
+                items:
+                  $ref: '#/components/schemas/User'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+    post:
+      tags: [Users]
+      operationId: createUser
+      summary: Create another administrator
+      description: |
+        Requires a validated unrestricted administrator session; anonymous requests
+        return 401 and never claim the installation (see /setup/claim). Generates a
+        random initial password with at least 128 bits of entropy and returns
+        CreatedUser. Only its Argon2id hash is stored. The caller shares it with the
+        invitee, who must change it before ordinary API access. Does not replace the
+        caller's session. Restricted sessions return 403.
+      parameters:
+        - $ref: '#/components/parameters/ClientHeader'
+      requestBody:
+        $ref: '#/components/requestBodies/Username'
+      responses:
+        '201':
+          description: The new account and its one-time initial password
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CreatedUser'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /health:
+    get:
+      tags: [Setup]
+      operationId: getHealth
+      summary: Report that the API is reachable
+      description: |
+        Unauthenticated liveness probe. The app uses it after Wi-Fi provisioning to confirm
+        the Pi is reachable over TLS before it sends credentials.
+      security: []
+      responses:
+        '200':
+          description: The API is reachable
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status:
+                    type: string
+                    enum: [ok]
+  /setup/status:
+    get:
+      tags: [Setup]
+      operationId: getSetupStatus
+      summary: Inspect device identity and claim state with a setup ticket or owner session
+      description: |
+        The ticket is issued only over an authenticated BLE setup session; it cannot
+        be minted over HTTP. Tickets expire after five minutes, are bound to the
+        current boot and setup lease, and stop working once the device is owned.
+        After the claim, an owner session reads the same state.
+      security:
+        - setupTicket: []
+        - sessionCookie: []
+      responses:
+        '200':
+          description: Current setup state
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SetupState'
+        '401':
+          $ref: '#/components/responses/SetupRejected'
+  /setup/network-confirm:
+    post:
+      tags: [Setup]
+      operationId: confirmSetupNetwork
+      summary: Commit the Wi-Fi candidate after the phone reached the Pi over it
+      description: |
+        Called over pinned HTTPS once the phone reaches the API on the new network. Commits
+        every Wi-Fi candidate of the ticket's lease that reached API_READY: the profile is
+        written with autoconnect on and the NetworkManager checkpoint is released. Retrying is
+        harmless and returns committed 0. On Ethernet there is nothing to commit.
+        Uncommitted candidates are rolled back when the lease ends.
+      security:
+        - setupTicket: []
+      parameters:
+        - $ref: '#/components/parameters/ClientHeader'
+      responses:
+        '200':
+          description: Number of candidates committed by this call
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [committed]
+                properties:
+                  committed:
+                    type: integer
+                    minimum: 0
+        '401':
+          $ref: '#/components/responses/SetupRejected'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/SetupRejected'
+        '502':
+          description: The network helper could not commit; retryable when `retryable` is true
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SetupError'
+  /setup/claim:
+    post:
+      tags: [Setup]
+      operationId: claimOwner
+      summary: Create the first administrator with a setup ticket
+      description: |
+        The only way to claim an unowned device. In one write transaction, verifies
+        the ticket, its unexpired lease and the unowned state, creates the
+        administrator with the supplied password, permanently sets the claim latch,
+        and consumes every outstanding ticket and lease. Returns an unrestricted
+        Session and sets its cookie. Exactly one concurrent claim succeeds.
+      security:
+        - setupTicket: []
+      parameters:
+        - $ref: '#/components/parameters/ClientHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ClaimRequest'
+      responses:
+        '201':
+          $ref: '#/components/responses/SessionIssued'
+        '401':
+          $ref: '#/components/responses/SetupRejected'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/SetupRejected'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+  /setup/complete:
+    post:
+      tags: [Setup]
+      operationId: completeSetup
+      summary: Acknowledge a working owner session after the claim
+      description: |
+        Records the app handoff. Retrying is harmless, and ownership stays valid if
+        the response is lost.
+      parameters:
+        - $ref: '#/components/parameters/ClientHeader'
+      responses:
+        '200':
+          description: Setup state after completion
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SetupState'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /users/{userId}:
+    parameters:
+      - $ref: '#/components/parameters/UserId'
+    delete:
+      tags: [Users]
+      operationId: deleteUser
+      summary: Delete an administrator, preserving at least one account
+      description: |
+        Self-deletion is allowed if another user remains. Concurrent deletion of
+        the last account is prevented transactionally. Revokes all user sessions,
+        closes streams/WebSockets, disables devices, and cancels pending pushes.
+        Past commands retain a non-secret audit identity.
+      parameters:
+        - $ref: '#/components/parameters/ClientHeader'
+      responses:
+        '204':
+          description: Account deleted and access revoked
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /status:
+    get:
+      tags: [Status]
+      operationId: getStatus
+      summary: Read a complete live status snapshot
+      description: |
+        State comes from the live boot-scoped control service.
+        A responsive daemon may still be degraded.
+      responses:
+        '200':
+          description: Complete replaceable status snapshot
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+              example:
+                daemonStatus: ready
+                controlBootId: b587ee23-98ce-4d82-a0be-e7dbe94f1c94
+                controlRevision: 42
+                automationMode: monitor_only
+                manualOverride: null
+                overrideExpiresAt: null
+                emergencyStopLatched: false
+                persistence: healthy
+                recordingStatus: idle
+                preyBlock: null
+                physicalState: unlocked
+                activeEventId: null
+                camera: online
+                hailo: online
+                storage:
+                  freeBytes: 12884901888
+                  mediaBytes: 4294967296
+                  pressure: normal
+                version: 0.1.0
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /settings:
+    get:
+      tags: [Settings]
+      operationId: getSettings
+      summary: Read persisted camera and automation settings
+      responses:
+        '200':
+          description: SQLite settings override installation defaults
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Settings'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /settings/automation:
+    patch:
+      tags: [Settings]
+      operationId: updateAutomation
+      summary: Enable or disable vision-driven locking
+      description: |
+        Uses ordinary durable command admission and UUIDv7 retry semantics.
+        Monitor-only mode continues detection, recording, notifications, and
+        manual commands. Enabling automation cannot bypass safety or timing gates.
+      parameters:
+        - $ref: '#/components/parameters/ClientHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AutomationRequest'
+      responses:
+        '202':
+          $ref: '#/components/responses/CommandAccepted'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '410':
+          $ref: '#/components/responses/ExpiredKey'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /settings/camera:
+    patch:
+      tags: [Settings]
+      operationId: updateCamera
+      summary: Persist 180-degree camera rotation
+      description: |
+        Uses ordinary durable command admission and UUIDv7 retry semantics.
+        Historic images and overlays keep their original orientation/transform.
+        Reconfiguration may shorten pre-roll and invalidates unmatched physical
+        timing validation; these conditions are reported in events and status.
+      parameters:
+        - $ref: '#/components/parameters/ClientHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CameraRequest'
+      responses:
+        '202':
+          $ref: '#/components/responses/CommandAccepted'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '410':
+          $ref: '#/components/responses/ExpiredKey'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /control/lock:
+    post:
+      tags: [Control]
+      operationId: lockFlap
+      summary: Request a manual lock override
+      description: >-
+        The latest admitted manual override wins subject to safety interlocks. Duration starts at admission; omission uses 900 seconds and null is indefinite. The movement-start deadline defaults to 30 seconds. Confirmation requires fresh actuator evidence, including when already locked.
+        Uses the ordinary admission and retry rules in ControlRequest.
+      parameters:
+        - $ref: '#/components/parameters/ClientHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OverrideRequest'
+      responses:
+        '202':
+          $ref: '#/components/responses/CommandAccepted'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '410':
+          $ref: '#/components/responses/ExpiredKey'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /control/unlock:
+    post:
+      tags: [Control]
+      operationId: unlockFlap
+      summary: Request a manual unlock override
+      description: >-
+        The latest admitted manual override wins subject to safety interlocks. Duration starts at admission; omission uses 900 seconds and null is indefinite. Obstruction, fault, and stop still take precedence.
+        Uses the ordinary admission and retry rules in ControlRequest.
+      parameters:
+        - $ref: '#/components/parameters/ClientHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OverrideRequest'
+      responses:
+        '202':
+          $ref: '#/components/responses/CommandAccepted'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '410':
+          $ref: '#/components/responses/ExpiredKey'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /control/override:
+    delete:
+      tags: [Control]
+      operationId: clearOverride
+      summary: Clear the current manual override
+      description: >-
+        Removes the override and reevaluates remaining policy; this does not clear an emergency stop. This DELETE operation requires a JSON request body containing the retry key.
+        Uses the ordinary admission and retry rules in ControlRequest.
+      parameters:
+        - $ref: '#/components/parameters/ClientHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ControlRequest'
+      responses:
+        '202':
+          $ref: '#/components/responses/CommandAccepted'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '410':
+          $ref: '#/components/responses/ExpiredKey'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /control/prey-block/reset:
+    post:
+      tags: [Control]
+      operationId: resetPreyBlock
+      summary: Clear the automatic prey block for the current encounter
+      description: >-
+        Suppresses prey decisions for the current encounter until five continuous seconds of fresh absence, even if the tracker ID changes. Preserves the original prey finding. Requires healthy persistence and clear sensors.
+        Uses the ordinary admission and retry rules in ControlRequest.
+      parameters:
+        - $ref: '#/components/parameters/ClientHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ControlRequest'
+      responses:
+        '202':
+          $ref: '#/components/responses/CommandAccepted'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '410':
+          $ref: '#/components/responses/ExpiredKey'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /control/emergency-stop/reset:
+    post:
+      tags: [Control]
+      operationId: resetEmergencyStop
+      summary: Reset the emergency-stop latch
+      description: >-
+        Clears the current boot's latch and enters monitor_only. Uses the ordinary
+        boot-scoped admission and retry rules in ControlRequest.
+      parameters:
+        - $ref: '#/components/parameters/ClientHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ControlRequest'
+      responses:
+        '202':
+          $ref: '#/components/responses/CommandAccepted'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '410':
+          $ref: '#/components/responses/ExpiredKey'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /control/emergency-stop:
+    post:
+      tags: [Control]
+      operationId: emergencyStop
+      summary: Trip or coalesce the emergency-stop latch immediately
+      description: |
+        Bypasses ordinary admission capacity, revision checks, UUIDv7 age checks,
+        clock trust, and ordinary admission. No request body or retry key is
+        required. Repeated requests always trip/coalesce the latch. Returns a
+        boot-scoped command ID; acknowledgment does not prove outputs are disabled.
+        Inspect command/live state for confirmation.
+        During a transient database failure only a previously validated, unexpired
+        cached session may authorize this operation. At boot authentication fails
+        closed if no session can be established. Restricted sessions cannot stop.
+      parameters:
+        - $ref: '#/components/parameters/ClientHeader'
+      responses:
+        '202':
+          description: Stop latched; de-energization may still be pending
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StopAcknowledgment'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '503':
+          description: Authentication cannot be established; never ordinary admission saturation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /control/commands/{commandId}:
+    parameters:
+      - name: commandId
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/ResourceId'
+    get:
+      tags: [Control]
+      operationId: getCommand
+      summary: Read a command's current or retained outcome
+      description: |
+        Current command progress uses live state; durable history can lag.
+        Terminal results are normally retained for 30 days and at least seven
+        days after admission. Unknown/pruned command IDs return 404; the 410
+        retry-key rule applies to mutation admission, not this lookup.
+      responses:
+        '200':
+          description: Current command outcome
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Command'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /events:
+    get:
+      tags: [Events]
+      operationId: listEvents
+      summary: Browse cat encounters newest first
+      description: |
+        Stable ordering is startedAt descending, then ID descending. Cursors are
+        opaque and bound to the filters; reuse the same filters on later pages.
+        from is inclusive and to is exclusive; from must be earlier than to.
+      parameters:
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+        - name: prey
+          in: query
+          description: Filter the original inference finding
+          schema:
+            type: boolean
+        - name: direction
+          in: query
+          schema:
+            $ref: '#/components/schemas/Direction'
+        - name: from
+          in: query
+          schema:
+            $ref: '#/components/schemas/Timestamp'
+        - name: to
+          in: query
+          schema:
+            $ref: '#/components/schemas/Timestamp'
+      responses:
+        '200':
+          description: One page of encounters, including those without prey
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EventPage'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /events/stats:
+    get:
+      tags: [Events]
+      operationId: getEventStats
+      summary: Count encounters and prey findings in a time range
+      description: |
+        Aggregates live (not deleted) encounters whose startedAt lies in
+        [from, to) without paging through them. The range is split into
+        `buckets` equal parts for trend charts; bucket i starts at
+        from + (to - from) * i / buckets (integer division). Callers choose the
+        range, so "today" follows the phone's local day. prey counts encounters
+        whose original inference finding is prey. from must be earlier than to
+        and the range may span at most 31 days.
+      parameters:
+        - name: from
+          in: query
+          required: true
+          schema:
+            $ref: '#/components/schemas/Timestamp'
+        - name: to
+          in: query
+          required: true
+          schema:
+            $ref: '#/components/schemas/Timestamp'
+        - name: buckets
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 96
+            default: 1
+      responses:
+        '200':
+          description: Totals and per-bucket counts for the range
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EventStats'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /events/{eventId}:
+    parameters:
+      - $ref: '#/components/parameters/EventId'
+    get:
+      tags: [Events]
+      operationId: getEvent
+      summary: Inspect an encounter and its recording availability
+      responses:
+        '200':
+          description: Event recording state and image metadata; detection frames are separately paginated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EventDetail'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+    delete:
+      tags: [Events]
+      operationId: deleteEvent
+      summary: Delete an event and its associated media and detections
+      description: |
+        Uses storage deletion bookkeeping. An active/finalizing or leased event
+        that cannot safely be deleted returns 409. Removing history never clears
+        a live prey block or reset suppression. Manual deletion does not trigger
+        a low-space cleanup push.
+      parameters:
+        - $ref: '#/components/parameters/ClientHeader'
+      responses:
+        '204':
+          description: Event metadata, videos, images, and detections deleted
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /events/{eventId}/frames:
+    parameters:
+      - $ref: '#/components/parameters/EventId'
+    get:
+      tags: [Events]
+      operationId: listDetectionFrames
+      summary: List saved inference-frame metadata and predictions
+      description: |
+        Oldest first by capturedAt and ID, in capture order. Boxes refer to the stored upright source image,
+        not the cropped or letterboxed model tensor. Retention pruning and
+        capture/persistence loss are reported separately on the event.
+      parameters:
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: One page of positive inference frames
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FramePage'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /events/{eventId}/thumbnail:
+    parameters:
+      - $ref: '#/components/parameters/EventId'
+    get:
+      tags: [Media]
+      operationId: getEventThumbnail
+      summary: Fetch an authenticated event thumbnail
+      responses:
+        '200':
+          description: JPEG thumbnail
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            image/jpeg:
+              schema:
+                type: string
+                format: binary
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /events/{eventId}/frames/{frameId}:
+    parameters:
+      - $ref: '#/components/parameters/EventId'
+      - name: frameId
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/ResourceId'
+    get:
+      tags: [Media]
+      operationId: getDetectionFrameImage
+      summary: Fetch the unannotated, lossless source image for a frame
+      description: |
+        PNG of the stored RGB source frame, normally 416 by 312 pixels. Metadata
+        and overlay predictions are returned by listDetectionFrames. A frame
+        belonging to a different event is not accessible through this path.
+      responses:
+        '200':
+          description: Unannotated PNG image
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            image/png:
+              schema:
+                type: string
+                format: binary
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /events/{eventId}/video.m3u8:
+    parameters:
+      - $ref: '#/components/parameters/EventId'
+    get:
+      tags: [Media]
+      operationId: getEventVideoPlaylist
+      summary: Fetch the event's HLS playback playlist
+      description: |
+        Returns the best playable retained recording for this event as one HLS
+        VOD playlist. The app plays this URL as a single video and does not
+        select or inspect stored recording parts. The playlist includes only
+        ready, present media in capture order and uses HLS discontinuities where
+        needed. EventDetail.recordingStatus and recordingGaps provide the
+        user-facing availability and loss information.
+
+        The playlist and each media request it references require the same
+        authenticated session and event authorization. Referenced media URLs are
+        opaque, event-scoped implementation details, not public API resources;
+        they do not contain database IDs, paths, ordinals, or lifecycle state.
+        The server validates access and holds any required streaming lease before
+        serving a media request, and does not hold a database read transaction
+        open while streaming. All playback responses use Cache-Control: no-store.
+      responses:
+        '200':
+          description: HLS VOD playlist for the playable retained recording
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/vnd.apple.mpegurl:
+              schema:
+                type: string
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /camera/live:
+    get:
+      tags: [Media]
+      operationId: connectLiveVideo
+      summary: Upgrade to a WebSocket of the live camera's H.264 stream
+      description: |
+        Connect to wss://<host>:8443/api/v1/camera/live with the session cookie, like `/live`.
+        The cookie and any supplied Origin are validated during the upgrade, revalidated
+        periodically, and a revoked session is closed with `1008`. Restricted sessions are
+        rejected.
+
+        The server sends the encoder's H.264 access units without transcoding: first one text
+        message describing the stream, then one binary message per access unit, starting at a
+        keyframe. The client acknowledges every frame with a text `{"type":"ack","pts":<pts>}`.
+        A frame that would be sent more than `live_view.max_lag_seconds` after capture, or while
+        the oldest unacknowledged frame is more than 0.5 s old, is skipped and the stream resumes
+        at the next keyframe with the discontinuity flag set, so a slow link loses frames instead
+        of falling behind. While no frames flow the server sends a text `{"type":"ping"}` every
+        2 seconds. Message layout: `api/live-video-v1.md`.
+
+        A missing or invalid cookie or a foreign Origin fails the handshake (HTTP 403). After the
+        handshake every close carries a reason, because Apple's WebSocket API cannot represent
+        1013 or 4xxx codes: `1008` `UNAUTHORIZED` (revoked or expired session); `1013`
+        `LIVE_VIEW_BUSY` (all viewer slots are taken); `4409` `SUPERSEDED` (a newer socket of the
+        same session replaced this one; do not reconnect); `4503` `CAMERA_UNAVAILABLE` (missing
+        camera, failed encoder or disabled live view; retry with backoff).
+        OpenAPI describes the HTTP handshake only; x-websocket documents messages.
+      x-websocket:
+        direction: bidirectional
+        messages:
+          - contentType: application/json
+            description: Client to server, for every frame received
+            schema:
+              $ref: '#/components/schemas/LiveVideoAck'
+          - contentType: application/json
+            description: First message, and pings
+            schema:
+              oneOf:
+                - $ref: '#/components/schemas/LiveVideoStream'
+                - $ref: '#/components/schemas/LiveVideoPing'
+          - contentType: application/octet-stream
+            description: |
+              One H.264 access unit: 1 byte flags (bit 0 keyframe, bit 1 discontinuity),
+              8 bytes presentation time in microseconds (unsigned, big-endian), then the
+              Annex B NAL units. SPS and PPS precede every keyframe.
+      responses:
+        '101':
+          description: Switching protocols; the stream description and frames follow
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '426':
+          description: A WebSocket upgrade is required; plain HTTP does not return video
+          headers:
+            Upgrade:
+              schema:
+                type: string
+                const: websocket
+  /devices/{installationId}/apns-token:
+    parameters:
+      - $ref: '#/components/parameters/InstallationId'
+    put:
+      tags: [Devices]
+      operationId: registerApnsToken
+      summary: Register or refresh a native APNs token for this installation
+      description: |
+        Associates the installation with the current user and enables delivery.
+        Repeating the same registration is idempotent. Reassignment on a new
+        authenticated login cancels the previous user's pending deliveries for
+        this installation. Accept a native APNs token, never an Expo Push token.
+        The environment and bundle ID must match the signed app/server setup.
+
+        **Push payloads.** The server sends two kinds of alert, both with an English
+        `title`/`body` fallback and localization keys that the app resolves from its
+        `Localizable.strings` (en, de), so alerts follow the phone's language:
+
+        - `prey_detected` (`category` PREY_DETECTED, `thread-id` catflap): `title-loc-key`
+          PUSH_PREY_TITLE, `loc-key` PUSH_PREY_BODY; custom keys `type` and `eventId`.
+        - `storage_cleanup` (`category` STORAGE_CLEANUP, `thread-id` storage): `title-loc-key`
+          PUSH_STORAGE_TITLE, `loc-key` PUSH_STORAGE_BODY; custom keys `type`, `deletedAt`
+          (Unix ms), `reclaimedBytes`, `reason` and `link` (`portcullis://storage`). Sent at
+          most once per rolling seven days when low free space made the server delete recordings.
+
+        Neither alert states that the flap is locked or that entry is blocked; the app reads
+        live state from `/status` after opening the notification.
+      parameters:
+        - $ref: '#/components/parameters/ClientHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ApnsRegistration'
+      responses:
+        '204':
+          description: Registration saved
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /devices/{installationId}:
+    parameters:
+      - $ref: '#/components/parameters/InstallationId'
+    delete:
+      tags: [Devices]
+      operationId: unregisterDevice
+      summary: Disable an installation and cancel its pending notifications
+      description: Idempotent; an already absent registration also returns 204.
+      parameters:
+        - $ref: '#/components/parameters/ClientHeader'
+      responses:
+        '204':
+          description: Device unregistered or already absent
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /live:
+    get:
+      tags: [Live]
+      operationId: connectLiveStatus
+      summary: Upgrade to a read-only WebSocket of complete status snapshots
+      description: |
+        Connect to wss://127.0.0.1:8443/api/v1/live using the same native cookie store as
+        HTTP/media. Validate the cookie and any supplied Origin during upgrade;
+        periodically revalidate and close on expiry/revocation. Restricted sessions
+        are rejected. Every server text message is a direct complete Status JSON
+        object, without an envelope or partial patches. Slow consumers receive
+        replaceable latest state. The server re-sends the current snapshot at least every
+        10 seconds even when nothing changed, so a client may treat 30 seconds of silence as a
+        stale connection. No client mutation messages are supported.
+        On disconnect, fall back to GET /status and refresh event lists.
+        OpenAPI describes the HTTP handshake only; x-websocket documents messages.
+      x-websocket:
+        direction: server-to-client
+        message:
+          contentType: application/json
+          schema:
+            $ref: '#/components/schemas/Status'
+      responses:
+        '101':
+          description: Switching protocols; subsequent text messages follow Status
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '426':
+          description: A WebSocket upgrade is required; plain HTTP does not return status
+          headers:
+            Upgrade:
+              schema:
+                type: string
+                const: websocket
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /invites:
+    get:
+      tags: [Invites]
+      operationId: listInvites
+      summary: List outstanding invites
+      description: |
+        Unused, unexpired invites of the whole installation, oldest first. Tokens are never listed;
+        they are only returned when an invite is created.
+      responses:
+        '200':
+          description: Outstanding invites (at most 10)
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                type: array
+                maxItems: 10
+                items:
+                  $ref: '#/components/schemas/Invite'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+    post:
+      tags: [Invites]
+      operationId: createInvite
+      summary: Create a single-use invite link token
+      description: |
+        Requires an unrestricted session. Returns a 32-byte random token, base64url without padding,
+        exactly once: only its SHA-256 is stored. The invite expires after 24 hours and can be used
+        once. At most 10 invites can be outstanding (409 `INVITE_LIMIT_REACHED`). The app builds
+        `https://portcullis.sventschui.ch/invite#v=1&d=<deviceId>&h=<host>:<port>&a=<lanIP>:<port>&fp=<CA fingerprint>&t=<token>`
+        from it; everything is in the URL fragment, which browsers never send to a server.
+      parameters:
+        - $ref: '#/components/parameters/ClientHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateInviteRequest'
+      responses:
+        '201':
+          description: The invite and its one-time token
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CreatedInvite'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /invites/{inviteId}:
+    parameters:
+      - name: inviteId
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/ResourceId'
+    delete:
+      tags: [Invites]
+      operationId: revokeInvite
+      summary: Revoke an unused invite
+      description: Deletes the invite so its link stops working. An invite that was already used, expired or revoked answers 404.
+      parameters:
+        - $ref: '#/components/parameters/ClientHeader'
+      responses:
+        '204':
+          description: Invite revoked
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /invites/inspect:
+    post:
+      tags: [Invites]
+      operationId: inspectInvite
+      summary: Look up an invite without using it
+      description: |
+        Anonymous. Returns who invited and when the invite expires, so the invitee can confirm they
+        trust the sender before choosing credentials. Does not consume the token. Unknown, expired,
+        revoked and used tokens are indistinguishable (404 `INVITE_UNUSABLE`). Rate-limited per address.
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/ClientHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InviteTokenRequest'
+      responses:
+        '200':
+          description: The invite is usable
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InviteInfo'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /invites/redeem:
+    post:
+      tags: [Invites]
+      operationId: redeemInvite
+      summary: Create an account from an invite and sign in
+      description: |
+        Anonymous. In one immediate transaction the server checks that the token is unexpired and
+        unused, creates the user with the chosen password (Argon2id hash and OPAQUE record), marks
+        the token consumed and issues an unrestricted session (the invitee chose their own password).
+        Concurrent redemptions of one token have exactly one winner; the others get 410. A taken
+        username answers 409 `USERNAME_TAKEN` and leaves the invite usable. A password that is too
+        weak answers 422 `WEAK_PASSWORD`. Rate-limited per address.
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/ClientHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RedeemInviteRequest'
+      responses:
+        '201':
+          $ref: '#/components/responses/SessionIssued'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '410':
+          description: The invite is unknown, expired, revoked or already used (`INVITE_UNUSABLE`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+components:
+  securitySchemes:
+    sessionCookie:
+      type: apiKey
+      in: cookie
+      name: portcullis_session
+      description: |
+        Opaque server-side session ID, not a bearer token or JWT. Host-only cookie
+        with Secure, HttpOnly, SameSite=Strict, and Path=/; never set Domain.
+        Normal sessions have a seven-day idle timeout and 30-day absolute lifetime;
+        restricted sessions expire after 15 minutes. Set an explicit expiry for
+        native persistence. Rotate on login and password change. Cookie presence
+        alone is never proof of authentication.
+    setupTicket:
+      type: apiKey
+      in: header
+      name: Authorization
+      description: |
+        `Setup <ticket>`. A single-use, five-minute ticket issued over an
+        authenticated BLE setup session. Only its hash is stored.
+  headers:
+    NoStore:
+      description: Prevent storage of sensitive responses
+      schema:
+        type: string
+        const: no-store
+    SessionCookie:
+      description: |
+        New host-only session cookie with explicit Max-Age or Expires bounded by
+        the server-side lifetime. Secure; HttpOnly; SameSite=Strict; Path=/.
+        No Domain attribute. Opaque value omitted from examples intentionally.
+      schema:
+        type: string
+    AcceptRanges:
+      schema:
+        type: string
+        const: bytes
+    ContentLength:
+      description: Number of bytes in this response body
+      schema:
+        type: integer
+        minimum: 0
+    RetryAfter:
+      description: Seconds before retrying, when known
+      schema:
+        type: integer
+        minimum: 0
+  parameters:
+    ClientHeader:
+      name: X-Portcullis-Client
+      in: header
+      required: true
+      description: |
+        Required custom CSRF-protection header on every mutation, including login
+        and setup claim. A nonempty client identifier such as ios or web; not a
+        credential. Its presence does not replace exact Origin validation when
+        Origin is supplied. Missing/empty header or disallowed Origin returns 403.
+      schema:
+        type: string
+        minLength: 1
+      example: ios
+    EventId:
+      name: eventId
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/ResourceId'
+    UserId:
+      name: userId
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/ResourceId'
+    InstallationId:
+      name: installationId
+      in: path
+      required: true
+      description: Stable app-installation ID, generated once and retained by the client
+      schema:
+        type: string
+        format: uuid
+    Cursor:
+      name: cursor
+      in: query
+      description: Opaque cursor from pageInfo.endCursor; omit for the first page
+      schema:
+        type: string
+        minLength: 1
+    Limit:
+      name: limit
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 20
+  requestBodies:
+    Username:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/CreateUserRequest'
+  responses:
+    SessionIssued:
+      description: Session issued; inspect mustChangePassword before ordinary API access
+      headers:
+        Set-Cookie:
+          $ref: '#/components/headers/SessionCookie'
+        Cache-Control:
+          $ref: '#/components/headers/NoStore'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Session'
+    CommandAccepted:
+      description: |
+        Intent admitted into memory for the current boot. An identical same-boot
+        retry returns the existing command without applying policy again. CONFIRMED
+        is separate from admission and reports relay output, not physical movement.
+      headers:
+        Location:
+          description: Relative or absolute URL of the command polling resource
+          schema:
+            type: string
+            format: uri-reference
+          example: /api/v1/control/commands/01951c4c-0000-7000-8000-000000000001
+        Cache-Control:
+          $ref: '#/components/headers/NoStore'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Command'
+    Unauthorized:
+      description: Missing/expired/revoked session, invalid login, or invalid current password
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            detail: Authentication required
+    Forbidden:
+      description: Restricted session, missing custom mutation header, or disallowed Origin
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    NotFound:
+      description: Resource is unknown, removed, unavailable, or not part of the specified event
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    SetupRejected:
+      description: |
+        Setup ticket rejected. 409 with ALREADY_CLAIMED or SETUP_BUSY (retryable);
+        401 for a missing, expired, consumed or foreign ticket.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/SetupError'
+    Conflict:
+      description: |
+        Boot/revision mismatch, key reused with a different operation or payload,
+        unsafe reset, duplicate username, last-user deletion, or resource state
+        prevents the requested mutation.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    ExpiredKey:
+      description: Unknown UUIDv7 key is older than seven days
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    ValidationError:
+      description: |
+        Invalid input, including a malformed/non-v7 ordinary key, a new key more
+        than five minutes in the future, or an unpaired expected boot/revision.
+        Validation details must not echo passwords, cookies, or device tokens.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    RateLimited:
+      description: Login or password rate limit or backoff applies
+      headers:
+        Retry-After:
+          $ref: '#/components/headers/RetryAfter'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Unavailable:
+      description: |
+        Dependency, session validation, or persistence unavailable; capacity or
+        storage budget exhausted; or UTC is untrustworthy for new ordinary keys.
+        An interrupted mutation can have an unknown outcome: retain and retry the
+        same ordinary key and body. Do not create a new key for a transport retry.
+      headers:
+        Retry-After:
+          $ref: '#/components/headers/RetryAfter'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+  schemas:
+    ResourceId:
+      type: string
+      minLength: 1
+      description: Opaque time-sortable resource ID; do not derive timestamps or paths from it
+      examples: [01951c4c-0000-7000-8000-000000000001]
+    Timestamp:
+      type: integer
+      format: int64
+      description: Unix timestamp in milliseconds (UTC)
+      examples: [1788696000000]
+    # Nullable scalars use `type: [T, 'null']` rather than `anyOf: [$ref, {type: 'null'}]`:
+    # the same JSON Schema, in the form swift-openapi-generator turns into Swift optionals.
+    NullableTimestamp:
+      type: [integer, 'null']
+      format: int64
+      description: Unix timestamp in milliseconds (UTC), or null
+    NullableId:
+      type: [string, 'null']
+      minLength: 1
+      description: Opaque time-sortable resource ID, or null
+    Error:
+      type: object
+      required: [detail]
+      properties:
+        detail:
+          oneOf:
+            - type: string
+            - type: array
+              items:
+                $ref: '#/components/schemas/ValidationIssue'
+        code:
+          type: string
+          pattern: '^[A-Z][A-Z0-9_]{0,63}$'
+          description: |
+            Optional stable machine-readable reason, always at the top level of the body
+            (never nested in `detail`). Clients must tolerate unknown codes. Codes in use:
+            LAST_USER, USERNAME_TAKEN, USER_LIMIT_REACHED, REVISION_CONFLICT,
+            IDEMPOTENCY_CONFLICT, KEY_FROM_FUTURE, KEY_EXPIRED, CONTROL_UNAVAILABLE,
+            CAMERA_UNAVAILABLE, LIVE_VIEW_BUSY, PERSISTENCE_UNAVAILABLE, the setup codes, and
+            for invites and connecting a new phone: INVITE_UNUSABLE (404 inspect, 410 redeem,
+            404 revoke), INVITE_LIMIT_REACHED (409), WEAK_PASSWORD (422), INVALID_MESSAGE (422),
+            OPAQUE_FAILED (401, wrong password, unknown user, certificate mismatch or an expired
+            login), OPAQUE_UNAVAILABLE (503) and RATE_LIMITED (429).
+        retryable:
+          type: boolean
+          description: Optional hint that repeating the same request later may succeed
+        requestId:
+          type: string
+    ValidationIssue:
+      type: object
+      required: [loc, msg, type]
+      properties:
+        loc:
+          type: array
+          items:
+            type: [string, integer]
+        msg:
+          type: string
+        type:
+          type: string
+      additionalProperties: false
+    AuthInfo:
+      type: object
+      additionalProperties: false
+      required: [bootstrapAvailable, deviceId, opaqueReady, session]
+      properties:
+        bootstrapAvailable:
+          type: boolean
+          description: True until the first administrator is claimed through /setup/claim
+        deviceId:
+          type: [string, 'null']
+          description: |
+            This installation's device ID, also advertised as `id` in the `_portcullis._tcp` TXT
+            record. It is the OPAQUE server identity (`idS`) and part of invite links.
+        opaqueReady:
+          type: boolean
+          description: |
+            True when the signed-in account has an OPAQUE record, so a new phone can connect with
+            username and password. False when signed out, or until the server next sees the
+            account's password (sign in with the password once to create it).
+        session:
+          type: [object, 'null']
+          allOf:
+            - $ref: '#/components/schemas/Session'
+          description: The caller's validated session, or null when signed out
+      if:
+        properties:
+          bootstrapAvailable:
+            const: true
+      then:
+        properties:
+          session:
+            type: 'null'
+    CreateUserRequest:
+      type: object
+      additionalProperties: false
+      required: [username]
+      properties:
+        username:
+          type: string
+          minLength: 1
+          description: Nonblank username; uniqueness is checked after server normalization
+    ClaimRequest:
+      type: object
+      additionalProperties: false
+      required: [username, password]
+      properties:
+        username:
+          type: string
+          minLength: 1
+          maxLength: 128
+        password:
+          type: string
+          minLength: 1
+          maxLength: 1024
+          writeOnly: true
+          description: Must satisfy the server password policy
+    SetupState:
+      type: object
+      required: [deviceId, hostname, generation, owned, completed, revision, admissionRemainingSeconds]
+      properties:
+        deviceId:
+          type: string
+        hostname:
+          type: string
+        generation:
+          type: integer
+          description: Ownership generation, incremented by each claim
+        owned:
+          type: boolean
+        completed:
+          type: boolean
+        revision:
+          type: integer
+        admissionRemainingSeconds:
+          type: integer
+          minimum: 0
+    SetupError:
+      description: |
+        An `Error` whose top-level `code` is always present, e.g. ALREADY_CLAIMED, SETUP_BUSY,
+        USERNAME_TAKEN (409), SETUP_LEASE_EXPIRED (401), CAMERA_UNAVAILABLE or LIVE_VIEW_BUSY (503).
+      allOf:
+        - $ref: '#/components/schemas/Error'
+        - type: object
+          required: [code]
+          properties:
+            code:
+              type: string
+              pattern: '^[A-Z][A-Z0-9_]{0,63}$'
+    CreateInviteRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        note:
+          type: [string, 'null']
+          maxLength: 200
+          description: Free text for the inviter's own list, e.g. who the link is for
+    CreatedInvite:
+      type: object
+      required: [id, token, expiresAt]
+      properties:
+        id:
+          $ref: '#/components/schemas/ResourceId'
+        token:
+          type: string
+          readOnly: true
+          pattern: '^[A-Za-z0-9_-]{43}$'
+          description: 32 random bytes, base64url without padding. Returned once; only its SHA-256 is stored.
+        expiresAt:
+          $ref: '#/components/schemas/Timestamp'
+        note:
+          type: [string, 'null']
+    Invite:
+      type: object
+      required: [id, inviter, createdAt, expiresAt]
+      properties:
+        id:
+          $ref: '#/components/schemas/ResourceId'
+        inviter:
+          type: string
+          description: Username of the account that created the invite
+        createdAt:
+          $ref: '#/components/schemas/Timestamp'
+        expiresAt:
+          $ref: '#/components/schemas/Timestamp'
+        note:
+          type: [string, 'null']
+    InviteTokenRequest:
+      type: object
+      additionalProperties: false
+      required: [token]
+      properties:
+        token:
+          type: string
+          minLength: 1
+          maxLength: 256
+          writeOnly: true
+    InviteInfo:
+      type: object
+      required: [inviter, expiresAt]
+      properties:
+        inviter:
+          type: string
+        expiresAt:
+          $ref: '#/components/schemas/Timestamp'
+    RedeemInviteRequest:
+      type: object
+      additionalProperties: false
+      required: [token, username, password]
+      properties:
+        token:
+          type: string
+          minLength: 1
+          maxLength: 256
+          writeOnly: true
+        username:
+          type: string
+          minLength: 1
+          maxLength: 128
+        password:
+          type: string
+          minLength: 1
+          maxLength: 1024
+          writeOnly: true
+          description: Must satisfy the server password policy (minimum length and strength)
+    OpaqueLoginStartRequest:
+      type: object
+      additionalProperties: false
+      required: [username, ke1]
+      properties:
+        username:
+          type: string
+          minLength: 1
+        ke1:
+          type: string
+          pattern: '^[A-Za-z0-9_-]{128}$'
+          description: OPAQUE KE1 (credential request), 96 bytes, base64url without padding
+    OpaqueLoginStartResponse:
+      type: object
+      required: [loginId, ke2]
+      properties:
+        loginId:
+          type: string
+          description: Single-use handle for the pending login; valid for 60 seconds
+        ke2:
+          type: string
+          pattern: '^[A-Za-z0-9_-]{427}$'
+          description: OPAQUE KE2 (credential response and server key-exchange message), 320 bytes, base64url without padding
+    OpaqueLoginFinishRequest:
+      type: object
+      additionalProperties: false
+      required: [loginId, ke3]
+      properties:
+        loginId:
+          type: string
+          minLength: 1
+          maxLength: 128
+        ke3:
+          type: string
+          pattern: '^[A-Za-z0-9_-]{86}$'
+          description: OPAQUE KE3 (client MAC), 64 bytes, base64url without padding
+        signOutOtherPhones:
+          type: boolean
+          default: false
+          description: Revoke the account's other sessions and disable their push registrations ("I lost my other phones")
+    LoginRequest:
+      type: object
+      additionalProperties: false
+      required: [username, password]
+      properties:
+        username:
+          type: string
+          minLength: 1
+        password:
+          type: string
+          minLength: 1
+          writeOnly: true
+    PasswordChangeRequest:
+      type: object
+      additionalProperties: false
+      required: [currentPassword, newPassword]
+      properties:
+        currentPassword:
+          type: string
+          minLength: 1
+          writeOnly: true
+          description: The caller's current password, including a generated initial password
+        newPassword:
+          type: string
+          minLength: 1
+          writeOnly: true
+          description: Must satisfy the server password policy; never logged or persisted by clients
+    UserIdentity:
+      type: object
+      required: [id, username]
+      properties:
+        id:
+          $ref: '#/components/schemas/ResourceId'
+        username:
+          type: string
+    User:
+      allOf:
+        - $ref: '#/components/schemas/UserIdentity'
+        - type: object
+          required: [mustChangePassword]
+          properties:
+            mustChangePassword:
+              type: boolean
+            createdAt:
+              $ref: '#/components/schemas/Timestamp'
+    CreatedUser:
+      type: object
+      required: [user, initialPassword]
+      properties:
+        user:
+          $ref: '#/components/schemas/User'
+        initialPassword:
+          type: string
+          readOnly: true
+          description: One-time plaintext password with at least 128 bits of generated entropy
+    Session:
+      type: object
+      required: [user, mustChangePassword]
+      properties:
+        user:
+          $ref: '#/components/schemas/UserIdentity'
+        mustChangePassword:
+          type: boolean
+          description: True means this session is restricted to session inspection, password change, and logout
+    ControlRequest:
+      type: object
+      required: [idempotencyKey]
+      dependentRequired:
+        expectedRevision: [expectedBootId]
+        expectedBootId: [expectedRevision]
+      description: |
+        Ordinary keys are scoped to the authenticated user and bound to the
+        operation and original payload. Retained identical duplicates resolve
+        before revision/time checks; different payloads return 409. Results are
+        kept at least seven days after admission. Unknown keys older than seven
+        days or below the durable accepted-key time floor return 410; malformed
+        keys or keys over five minutes in the future return 422. A trustworthy
+        UTC clock and healthy bounded admission/persistence are required for new
+        commands, otherwise 503. Retry with the same key/body after disconnect.
+        expectedBootId and expectedRevision must be supplied together. Conflicts
+        return 409. Reservations advance revision; gaps are valid. Only a new
+        user intent gets a new key. Payload is at most 16 KiB.
+      properties:
+        idempotencyKey:
+          type: string
+          format: uuid
+          pattern: '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-7[0-9a-fA-F]{3}-[89aAbB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$'
+        expectedBootId:
+          type: string
+          format: uuid
+        expectedRevision:
+          type: integer
+          minimum: 0
+        reason:
+          type: string
+          description: Optional non-secret audit reason
+    OverrideRequest:
+      allOf:
+        - $ref: '#/components/schemas/ControlRequest'
+        - type: object
+          properties:
+            durationSeconds:
+              type: [integer, 'null']
+              minimum: 1
+              maximum: 86400
+              default: 900
+              description: Seconds from boot-scoped admission; null explicitly requests an indefinite override
+      unevaluatedProperties: false
+    AutomationRequest:
+      allOf:
+        - $ref: '#/components/schemas/ControlRequest'
+        - type: object
+          required: [enabled]
+          properties:
+            enabled:
+              type: boolean
+      unevaluatedProperties: false
+    CameraRequest:
+      allOf:
+        - $ref: '#/components/schemas/ControlRequest'
+        - type: object
+          required: [rotate180]
+          properties:
+            rotate180:
+              type: boolean
+      unevaluatedProperties: false
+    CommandStatus:
+      type: string
+      enum: [PENDING, WAITING_FOR_CLEAR, ACTUATING, CONFIRMED, FAILED, CANCELLED, EXPIRED]
+    Command:
+      type: object
+      required: [id, operation, status, requestedAt, controlBootId, controlRevision]
+      properties:
+        id:
+          $ref: '#/components/schemas/ResourceId'
+        idempotencyKey:
+          type: [string, 'null']
+          format: uuid
+          description: Null for an emergency stop without an ordinary retry key
+        operation:
+          type: string
+          enum: [lock, unlock, clear_override, reset_prey_block, emergency_stop, reset_emergency_stop, set_automation, set_camera]
+        status:
+          $ref: '#/components/schemas/CommandStatus'
+        requestedBy:
+          $ref: '#/components/schemas/ResourceId'
+          description: Non-secret audit identity retained after account deletion
+        requestedAt:
+          $ref: '#/components/schemas/Timestamp'
+        startedAt:
+          $ref: '#/components/schemas/NullableTimestamp'
+        confirmedAt:
+          $ref: '#/components/schemas/NullableTimestamp'
+        expiresAt:
+          $ref: '#/components/schemas/NullableTimestamp'
+          description: Movement-start deadline; separate from override duration
+        overrideExpiresAt:
+          $ref: '#/components/schemas/NullableTimestamp'
+        failureReason:
+          type: [string, 'null']
+          description: Includes superseded and actuator failures; tolerate future reasons
+        controlBootId:
+          type: string
+          format: uuid
+          description: Boot owning this command and revision
+        controlRevision:
+          type: integer
+          minimum: 0
+    StopAcknowledgment:
+      type: object
+      required: [commandId, emergencyStopLatched]
+      properties:
+        commandId:
+          $ref: '#/components/schemas/ResourceId'
+        emergencyStopLatched:
+          type: boolean
+          const: true
+    Settings:
+      type: object
+      required: [camera, automation]
+      properties:
+        camera:
+          type: object
+          required: [rotate180]
+          properties:
+            rotate180:
+              type: boolean
+        automation:
+          type: object
+          required: [enabled]
+          properties:
+            enabled:
+              type: boolean
+    LiveVideoStream:
+      type: object
+      description: First message of `WS /camera/live`; describes the H.264 stream that follows.
+      required: [type, v, codec, width, height, fps]
+      properties:
+        type:
+          type: string
+          const: stream
+        v:
+          type: integer
+          const: 1
+        codec:
+          type: string
+          const: h264
+        width:
+          type: integer
+          minimum: 2
+        height:
+          type: integer
+          minimum: 2
+        fps:
+          type: number
+          exclusiveMinimum: 0
+    LiveVideoAck:
+      type: object
+      description: Sent by the client on `WS /camera/live` for every frame it receives.
+      required: [type, pts]
+      properties:
+        type:
+          type: string
+          const: ack
+        pts:
+          type: integer
+          minimum: 0
+          description: The frame's presentation time in microseconds, as received
+    LiveVideoPing:
+      type: object
+      description: Sent on `WS /camera/live` while no frames flow.
+      required: [type]
+      properties:
+        type:
+          type: string
+          const: ping
+    Status:
+      type: object
+      required:
+        - daemonStatus
+        - controlBootId
+        - controlRevision
+        - automationMode
+        - manualOverride
+        - overrideExpiresAt
+        - emergencyStopLatched
+        - persistence
+        - recordingStatus
+        - preyBlock
+        - physicalState
+        - activeEventId
+        - camera
+        - hailo
+        - storage
+        - version
+      properties:
+        daemonStatus:
+          type: string
+          enum: [starting, ready, degraded, stopped]
+        controlBootId:
+          type: string
+          format: uuid
+        controlRevision:
+          type: integer
+          minimum: 0
+        automationMode:
+          type: string
+          enum: [automatic, monitor_only]
+        manualOverride:
+          type: [string, 'null']
+          enum: [force_lock, force_unlock, null]
+        overrideExpiresAt:
+          $ref: '#/components/schemas/NullableTimestamp'
+        overrideCommandId:
+          $ref: '#/components/schemas/NullableId'
+        overrideEstablished:
+          type: boolean
+        emergencyStopLatched:
+          type: boolean
+        persistence:
+          type: string
+          enum: [healthy, degraded, unavailable]
+        recordingStatus:
+          type: string
+          enum: [idle, recording, finalizing, partial, unavailable, unknown]
+          description: Display-only; clients show values they do not know as unknown
+        preyBlock:
+          $ref: '#/components/schemas/NullableId'
+          description: Boot-scoped block/encounter identity; not physical confirmation
+        resetSuppressionActive:
+          type: boolean
+        requestedPhysicalState:
+          type: [string, 'null']
+          enum: [locked, unlocked, null]
+        physicalState:
+          type: string
+          enum: [unknown, unlocked, locking, locked, unlocking, fault]
+        actuatorMode:
+          type: string
+          enum: [logging, gpio]
+          description: logging reports simulated evidence only
+        lastActuatorError:
+          type: [string, 'null']
+        activeEventId:
+          $ref: '#/components/schemas/NullableId'
+        activeCommand:
+          type: [object, 'null']
+          allOf:
+            - $ref: '#/components/schemas/Command'
+        preyConfidence:
+          type: [number, 'null']
+          minimum: 0
+          maximum: 1
+        camera:
+          type: string
+          enum: [starting, online, offline, fault, unknown]
+        cameraRotate180:
+          type: boolean
+        hailo:
+          type: string
+          enum: [online, offline, unavailable, unknown]
+          description: Hailo-8L accelerator; unavailable means inference runs on the LiteRT CPU fallback
+        detail:
+          type: string
+          description: Human-readable lifecycle or degradation reason; not a stable machine value
+        inference:
+          $ref: '#/components/schemas/InferenceStatus'
+        timing:
+          $ref: '#/components/schemas/TimingStatus'
+        storage:
+          $ref: '#/components/schemas/StorageStatus'
+        notifications:
+          $ref: '#/components/schemas/NotificationStatus'
+        version:
+          type: string
+        uptimeSeconds:
+          type: number
+          minimum: 0
+    InferenceStatus:
+      type: object
+      required: [backend, modelVersion, fresh, framesPerSecond, droppedFrames]
+      properties:
+        backend:
+          type: [string, 'null']
+          enum: [cpu, hailo, null]
+        fallbackReason:
+          type: [string, 'null']
+        modelVersion:
+          type: [string, 'null']
+        fresh:
+          type: boolean
+        observationAgeMs:
+          type: [number, 'null']
+          minimum: 0
+        framesPerSecond:
+          type: number
+          minimum: 0
+        droppedFrames:
+          type: integer
+          minimum: 0
+        captureToDecisionMs:
+          type: object
+          properties:
+            median:
+              type: [number, 'null']
+              minimum: 0
+            p95:
+              type: [number, 'null']
+              minimum: 0
+            max:
+              type: [number, 'null']
+              minimum: 0
+    TimingStatus:
+      type: object
+      required: [physicalTimingValidated, automaticLockMissed, missedDeadlineCount]
+      properties:
+        physicalTimingValidated:
+          type: boolean
+          description: Logging/simulated evidence can never satisfy this validation
+        remainingEncounterLockBudgetMs:
+          type: [number, 'null']
+          minimum: 0
+        automaticLockMissed:
+          type: boolean
+        missedDeadlineReason:
+          type: [string, 'null']
+        missedDeadlineCount:
+          type: integer
+          minimum: 0
+        fingerprint:
+          type: [string, 'null']
+          description: Geometry/model/backend/actuator fingerprint a supervised timing validation applies to
+    StorageStatus:
+      type: object
+      required: [freeBytes, mediaBytes, pressure]
+      properties:
+        freeBytes:
+          type: integer
+          minimum: 0
+        mediaBytes:
+          type: integer
+          minimum: 0
+        pressure:
+          type: string
+          enum: [normal, warning, critical, unknown]
+        databaseBytes:
+          type: integer
+          minimum: 0
+        walBytes:
+          type: integer
+          minimum: 0
+        databasePressure:
+          type: string
+          enum: [normal, warning, critical, unknown]
+        recoveryReserveReady:
+          type: boolean
+        storageRecoveryBlocked:
+          type: [string, 'null']
+        checkpointLagSeconds:
+          type: number
+          minimum: 0
+        maintenanceLagSeconds:
+          type: number
+          minimum: 0
+        prunedMetadataCount:
+          type: integer
+          minimum: 0
+        lostMetadataCount:
+          type: integer
+          minimum: 0
+        savedFrameCount:
+          type: integer
+          minimum: 0
+        missingFrameCount:
+          type: integer
+          minimum: 0
+        recordingGapCount:
+          type: integer
+          minimum: 0
+    NotificationStatus:
+      type: object
+      required: [queueLength, lastDeliveryError]
+      properties:
+        queueLength:
+          type: integer
+          minimum: 0
+          maximum: 10000
+        lastDeliveryError:
+          type: [string, 'null']
+        lostNotificationCount:
+          type: integer
+          minimum: 0
+        lastStorageAlertAt:
+          $ref: '#/components/schemas/NullableTimestamp'
+        nextStorageAlertEligibleAt:
+          $ref: '#/components/schemas/NullableTimestamp'
+    Direction:
+      type: string
+      enum: [approaching, leaving, unknown]
+    Event:
+      type: object
+      required: [id, cursor, startedAt, direction, preyDetected, recordingStatus]
+      properties:
+        id:
+          $ref: '#/components/schemas/ResourceId'
+        cursor:
+          type: string
+          minLength: 1
+          description: Opaque pagination cursor for this event
+        startedAt:
+          $ref: '#/components/schemas/Timestamp'
+        endedAt:
+          $ref: '#/components/schemas/NullableTimestamp'
+        direction:
+          $ref: '#/components/schemas/Direction'
+        preyDetected:
+          type: [boolean, 'null']
+          description: Original temporal inference finding; null until complete analysis can establish a result, and does not imply a physical block
+        preyConfidence:
+          type: [number, 'null']
+          minimum: 0
+          maximum: 1
+        recordingStatus:
+          type: string
+          enum: [complete, partial, unavailable, unknown]
+          description: |
+            An event that is still OPEN reports partial (what is recorded so far). Display-only;
+            clients show values they do not know as unknown.
+        status:
+          type: string
+          enum: [OPEN, FINALIZED, INTERRUPTED, DELETING]
+        pinned:
+          type: boolean
+    EventPage:
+      type: object
+      required: [items, pageInfo]
+      properties:
+        items:
+          type: array
+          maxItems: 100
+          items:
+            $ref: '#/components/schemas/Event'
+        pageInfo:
+          $ref: '#/components/schemas/PageInfo'
+    EventStats:
+      type: object
+      required: [from, to, visits, prey, buckets]
+      properties:
+        from:
+          $ref: '#/components/schemas/Timestamp'
+        to:
+          $ref: '#/components/schemas/Timestamp'
+        visits:
+          type: integer
+          minimum: 0
+          description: Encounters started in the range
+        prey:
+          type: integer
+          minimum: 0
+          description: Of those, encounters with a prey finding
+        buckets:
+          type: array
+          minItems: 1
+          maxItems: 96
+          items:
+            $ref: '#/components/schemas/EventStatsBucket'
+    EventStatsBucket:
+      type: object
+      required: [startedAt, visits, prey]
+      properties:
+        startedAt:
+          $ref: '#/components/schemas/Timestamp'
+        visits:
+          type: integer
+          minimum: 0
+        prey:
+          type: integer
+          minimum: 0
+    PageInfo:
+      type: object
+      required: [startCursor, endCursor, hasNextPage]
+      properties:
+        startCursor:
+          type: [string, 'null']
+          description: Cursor of the first item, or null when the page is empty
+        endCursor:
+          type: [string, 'null']
+          description: Cursor of the last item, or null when the page is empty
+        hasNextPage:
+          type: boolean
+    EventDetail:
+      allOf:
+        - $ref: '#/components/schemas/Event'
+        - type: object
+          required: [actualPreRollSeconds, missingFrameCount, prunedFrameCount, savedFrameCount, detailPruned, gaps, recordingGaps]
+          properties:
+            actualPreRollSeconds:
+              type: number
+              minimum: 0
+              description: Actual video before first-cat capture; target is two seconds with keyframe alignment
+            missingFrameCount:
+              type: integer
+              minimum: 0
+              description: Frames lost during capture/persistence admission, distinct from later retention
+            prunedFrameCount:
+              type: integer
+              minimum: 0
+              description: Previously stored frames removed by retention
+            savedFrameCount:
+              type: integer
+              minimum: 0
+              description: Total successfully stored positive frames, including any later pruned frames
+            detailPruned:
+              type: boolean
+            modelVersion:
+              type: [string, 'null']
+            gaps:
+              type: array
+              maxItems: 128
+              description: Human-readable gap summaries for the existing client; use recordingGaps for timing
+              items:
+                type: string
+            recordingGaps:
+              type: array
+              maxItems: 128
+              description: Older intervals may be coalesced into a summarized span
+              items:
+                $ref: '#/components/schemas/RecordingGap'
+    RecordingGap:
+      type: object
+      required: [startedAt, endedAt, reason, summarized]
+      properties:
+        startedAt:
+          $ref: '#/components/schemas/Timestamp'
+        endedAt:
+          $ref: '#/components/schemas/NullableTimestamp'
+        reason:
+          type: string
+          description: Such as storage_pressure, persistence_failure, retention, or missing_keyframe
+        summarized:
+          type: boolean
+          description: True when multiple older intervals are represented by this span
+        missingFrameCount:
+          type: integer
+          minimum: 0
+    FramePage:
+      type: object
+      required: [items, pageInfo]
+      properties:
+        items:
+          type: array
+          maxItems: 100
+          items:
+            $ref: '#/components/schemas/DetectionFrame'
+        pageInfo:
+          $ref: '#/components/schemas/PageInfo'
+    DetectionFrame:
+      type: object
+      required: [id, cursor, capturedAt, width, height, available, modelVersion, rotate180, transform, detections, videoOffsetSeconds]
+      properties:
+        id:
+          $ref: '#/components/schemas/ResourceId'
+        cursor:
+          type: string
+          minLength: 1
+          description: Opaque pagination cursor for this detection frame
+        capturedAt:
+          $ref: '#/components/schemas/Timestamp'
+        width:
+          type: integer
+          minimum: 1
+          examples: [240]
+        height:
+          type: integer
+          minimum: 1
+          examples: [180]
+        available:
+          type: boolean
+        modelVersion:
+          type: string
+        rotate180:
+          type: boolean
+          description: Orientation applied when this historic source frame was stored
+        videoOffsetSeconds:
+          type: [number, 'null']
+          minimum: 0
+          description: Offset in the event playback timeline; null when there is no retained video reference
+        transform:
+          $ref: '#/components/schemas/FrameTransform'
+        detections:
+          type: array
+          description: All post-NMS predictions persisted atomically with this positive frame
+          items:
+            $ref: '#/components/schemas/Detection'
+    NormalizedBox:
+      type: array
+      minItems: 4
+      maxItems: 4
+      prefixItems:
+        - type: number
+          minimum: 0
+          maximum: 1
+        - type: number
+          minimum: 0
+          maximum: 1
+        - type: number
+          exclusiveMinimum: 0
+          maximum: 1
+        - type: number
+          exclusiveMinimum: 0
+          maximum: 1
+      # `minItems`/`maxItems` already forbid extra items; an `items` schema instead of
+      # `items: false` keeps the document parsable by swift-openapi-generator (OpenAPIKit).
+      items:
+        type: number
+      description: |
+        [x, y, width, height] normalized to the stored upright source image.
+        x/y are the top-left corner. The server clips boxes so x+width and
+        y+height are at most 1. Width and height must be positive.
+      examples: [[0.1, 0.2, 0.5, 0.6]]
+    Detection:
+      type: object
+      required: [className, confidence, box, trackId]
+      properties:
+        className:
+          type: string
+          description: Model class name; clients must tolerate new classes
+        confidence:
+          type: number
+          minimum: 0
+          maximum: 1
+        box:
+          $ref: '#/components/schemas/NormalizedBox'
+        trackId:
+          type: [string, 'null']
+        preyAssociation:
+          type: [string, 'null']
+          description: Associated cat track ID, if established
+    FrameTransform:
+      type: object
+      required: [crop, modelWidth, modelHeight, scaleX, scaleY, padLeft, padTop]
+      description: |
+        Historic preprocessing from stored upright source pixels to model tensor
+        pixels: modelX=(sourceX-cropX)*scaleX+padLeft, and likewise for Y.
+        crop is normalized [x,y,width,height] in the source image; convert its
+        x/y to pixels using the frame width/height before applying the formula.
+        Padding and model dimensions are in pixels. Detections are already mapped
+        back to source coordinates; clients must not apply this transform again.
+      properties:
+        crop:
+          $ref: '#/components/schemas/NormalizedBox'
+        modelWidth:
+          type: integer
+          minimum: 1
+        modelHeight:
+          type: integer
+          minimum: 1
+        scaleX:
+          type: number
+          exclusiveMinimum: 0
+        scaleY:
+          type: number
+          exclusiveMinimum: 0
+        padLeft:
+          type: number
+          minimum: 0
+        padTop:
+          type: number
+          minimum: 0
+    ApnsRegistration:
+      type: object
+      additionalProperties: false
+      required: [token, environment, bundleId]
+      properties:
+        token:
+          type: string
+          minLength: 2
+          pattern: '^([0-9a-fA-F]{2})+$'
+          writeOnly: true
+          description: Native APNs token encoded as hexadecimal bytes; do not assume a fixed token length
+        environment:
+          type: string
+          enum: [sandbox, production]
+        bundleId:
+          type: string
+          minLength: 1
+          examples: [com.sventschui.portcullis]

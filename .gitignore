@@ -1,0 +1,42 @@
+.DS_Store
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/
+dist/
+build/
+*.egg-info/
+.env
+.env.*
+!.env.example
+config.local.toml
+*.sqlite3
+*.sqlite3-shm
+*.sqlite3-wal
+*.db
+*.db-shm
+*.db-wal
+server/media/
+server/tls/
+
+# Locally built libopaque (third_party/opaque/build.sh)
+server/.opaque/
+app/modules/portcullis-device/ios/.build/
+
+# SwiftPM build output of the native iOS package
+ios/PortcullisKit/.build/
+datasets/pi-events/
+
+# fastlane output of the native iOS release lane (ios/build/ is covered by build/)
+ios/fastlane/report.xml
+ios/fastlane/README.md
+ios/fastlane/test_output/
+
+# Xcode per-user state
+xcuserdata/

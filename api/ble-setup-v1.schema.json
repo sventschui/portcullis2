@@ -1,0 +1,293 @@
+{
+  "info": {
+    "additionalProperties": false,
+    "description": "Value of the public info characteristic: compact UTF-8 JSON.\n\nEvery field is an untrusted hint until the encrypted ``session.open`` confirms it.",
+    "properties": {
+      "admission_remaining_seconds": {
+        "minimum": 0,
+        "title": "Admission Remaining Seconds",
+        "type": "integer"
+      },
+      "device_id": {
+        "title": "Device Id",
+        "type": "string"
+      },
+      "max_record_bytes": {
+        "default": 4096,
+        "title": "Max Record Bytes",
+        "type": "integer"
+      },
+      "mode": {
+        "const": "setup",
+        "default": "setup",
+        "title": "Mode",
+        "type": "string"
+      },
+      "owned": {
+        "title": "Owned",
+        "type": "boolean"
+      },
+      "protocol_major": {
+        "const": 1,
+        "default": 1,
+        "title": "Protocol Major",
+        "type": "integer"
+      },
+      "protocol_minor": {
+        "default": 0,
+        "title": "Protocol Minor",
+        "type": "integer"
+      },
+      "window_id": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Window Id"
+      }
+    },
+    "required": [
+      "device_id",
+      "window_id",
+      "owned",
+      "admission_remaining_seconds"
+    ],
+    "title": "PublicInfo",
+    "type": "object"
+  },
+  "payloads": {
+    "clock.set": {
+      "additionalProperties": false,
+      "properties": {
+        "unix_ms": {
+          "exclusiveMaximum": 4102444800000,
+          "exclusiveMinimum": 1700000000000,
+          "title": "Unix Ms",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "unix_ms"
+      ],
+      "title": "ClockSetPayload",
+      "type": "object"
+    },
+    "operation.get": {
+      "additionalProperties": false,
+      "properties": {
+        "operation_id": {
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_.:-]+$",
+          "title": "Operation Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "operation_id"
+      ],
+      "title": "OperationRefPayload",
+      "type": "object"
+    },
+    "wifi.configure": {
+      "additionalProperties": false,
+      "properties": {
+        "country": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Z]{2}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Country"
+        },
+        "password": {
+          "default": "",
+          "maxLength": 63,
+          "title": "Password",
+          "type": "string"
+        },
+        "ssid": {
+          "maxLength": 32,
+          "minLength": 1,
+          "title": "Ssid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "ssid"
+      ],
+      "title": "WifiConfigurePayload",
+      "type": "object"
+    },
+    "wifi.rollback": {
+      "additionalProperties": false,
+      "properties": {
+        "operation_id": {
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_.:-]+$",
+          "title": "Operation Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "operation_id"
+      ],
+      "title": "OperationRefPayload",
+      "type": "object"
+    }
+  },
+  "request": {
+    "$defs": {
+      "Operation": {
+        "enum": [
+          "session.open",
+          "setup.status",
+          "clock.set",
+          "wifi.scan",
+          "wifi.configure",
+          "operation.get",
+          "wifi.rollback",
+          "endpoint.get",
+          "claim.ticket",
+          "session.cancel"
+        ],
+        "title": "Operation",
+        "type": "string"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "operation": {
+        "$ref": "#/$defs/Operation"
+      },
+      "operation_id": {
+        "anyOf": [
+          {
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9_.:-]+$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Operation Id"
+      },
+      "payload": {
+        "additionalProperties": true,
+        "title": "Payload",
+        "type": "object"
+      },
+      "request_id": {
+        "maxLength": 64,
+        "minLength": 1,
+        "pattern": "^[A-Za-z0-9_.:-]+$",
+        "title": "Request Id",
+        "type": "string"
+      },
+      "v": {
+        "const": 1,
+        "title": "V",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "v",
+      "request_id",
+      "operation"
+    ],
+    "title": "RequestEnvelope",
+    "type": "object"
+  },
+  "response": {
+    "$defs": {
+      "ErrorBody": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "retryable": {
+            "default": false,
+            "title": "Retryable",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "code"
+        ],
+        "title": "ErrorBody",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "error": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/ErrorBody"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
+      "ok": {
+        "title": "Ok",
+        "type": "boolean"
+      },
+      "operation": {
+        "title": "Operation",
+        "type": "string"
+      },
+      "operation_id": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Operation Id"
+      },
+      "payload": {
+        "additionalProperties": true,
+        "title": "Payload",
+        "type": "object"
+      },
+      "request_id": {
+        "title": "Request Id",
+        "type": "string"
+      },
+      "v": {
+        "const": 1,
+        "default": 1,
+        "title": "V",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "request_id",
+      "operation",
+      "ok"
+    ],
+    "title": "ResponseEnvelope",
+    "type": "object"
+  }
+}
