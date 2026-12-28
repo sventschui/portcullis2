@@ -119,6 +119,12 @@ use the same images for both:
 - Augmented frames stay with their original's clip in `train`. Augmentations of
   validation frames are dropped, and so is augmented data in INT8 calibration.
 
+Images below a folder named `source-<name>/` (frames from another camera, such as a
+deployed device) are split on their own: their clips are grouped and held out exactly as
+above, but separately from the rest. Without this, the newest source would take every
+validation clip. `dataset/source-portcullis-01a1d9db8a/` holds the recordings of the
+installed Pi at 192.168.100.38 (`resized/` goes into the zip; see its `provenance.json`).
+
 Images below a folder named `train_only/` skip the split: they are always trained on,
 never validated on and never used for INT8 calibration. Their names can be anything, and
 they leave the split of the other frames unchanged. Use it for images from other cameras.

@@ -51,6 +51,9 @@ IMAGE_SUFFIXES = frozenset({".jpg", ".jpeg", ".png"})
 SPLITS = ("train", "valid")
 # Images from other cameras live below this dataset folder: trained on, never validated on.
 TRAIN_ONLY = "train_only"
+# Images below a folder named source-<name> (another device) are split on their own, so each
+# source keeps its newest clips for validation instead of the newest source taking all of them.
+SOURCE_PREFIX = "source-"
 # Frames are named after their capture time; offline augmentations add an _aug<N> suffix.
 FRAME_NAME = re.compile(r"(\d{4}(?:-\d{2}){5}-\d{6})(_aug\d+)?")
 FRAME_TIME = "%Y-%m-%d-%H-%M-%S-%f"
@@ -370,6 +373,12 @@ def is_train_only(image: Path, root: Path) -> bool:
     return TRAIN_ONLY in image.relative_to(root).parts
 
 
+def source_of(image: Path, root: Path) -> str:
+    """The split group: the first source-<name> folder above the image, or "" for the rest."""
+    folders = image.relative_to(root).parts[:-1]
+    return next((part for part in folders if part.startswith(SOURCE_PREFIX)), "")
+
+
 def relabel(label: Path, destination: Path) -> None:
     """Copy a legacy label, shifting its class ids to the model's."""
     lines = []
@@ -460,7 +469,14 @@ def prepare_data(paths: Paths) -> None:
     train_only: list[Path] = []
     for image in list_images(source, LEGACY_FIRST_CLASS):
         (train_only if is_train_only(image, source) else own).append(image)
-    splits = split_clips(own)
+    sources: dict[str, list[Path]] = {}
+    for image in own:
+        sources.setdefault(source_of(image, source), []).append(image)
+    splits: dict[str, list[Path]] = {name: [] for name in SPLITS}
+    for name, images in sorted(sources.items()):
+        for split, members in split_clips(images).items():
+            splits[split] += members
+            print(f"source {name or '(default)'}: {split} {len(members)} images")
     splits["train"] += train_only
     for split, images in splits.items():
         if not images:

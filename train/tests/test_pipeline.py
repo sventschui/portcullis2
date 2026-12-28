@@ -295,3 +295,15 @@ def test_main_resolves_relative_paths(tmp_path: Path, monkeypatch: pytest.Monkey
         tmp_path.resolve() / "work",
         tmp_path.resolve() / "cats.zip",
     )
+
+
+def test_prepare_data_splits_each_source_on_its_own(paths: Paths) -> None:
+    # The device's clips are all newer than the default group's; each group still keeps its newest.
+    for clip in range(5):
+        write_sample(paths.dataset / "no_prey", frame(clip * 100), "3 0.5 0.5 0.2 0.2\n")
+        device = paths.dataset / "source-pi" / "no_prey"
+        write_sample(device, frame(10_000 + clip * 100), "3 0.5 0.5 0.2 0.2\n")
+    pipeline.prepare_data(paths)
+
+    valid = {Path(line).stem for line in (paths.work / "valid.txt").read_text().splitlines()}
+    assert valid == {frame(400), frame(10_400)}

@@ -59,12 +59,12 @@ def test_manifest_describes_the_raw_heads(paths: Paths) -> None:
     assert manifest["labels"] == list(pipeline.CLASS_NAMES)
     assert manifest["input"]["width"] == 896 and manifest["input"]["height"] == 672
     assert manifest["anchors"] == [
-        [96, 112],
-        [154, 208],
-        [257, 317],
-        [208, 446],
-        [306, 490],
-        [521, 601],
+        [95, 110],
+        [155, 201],
+        [256, 318],
+        [236, 462],
+        [443, 525],
+        [681, 623],
     ]
     assert [(o["name"], o["grid"], o["anchor_mask"]) for o in manifest["outputs"]] == [
         ("stride32", [21, 28], [3, 4, 5]),
