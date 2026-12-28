@@ -226,6 +226,8 @@ def test_setup_restores_cached_build_instead_of_compiling(paths: Paths) -> None:
         patch("pipeline.sha256_file", return_value=pipeline.PRETRAINED_SHA256),
         patch("pipeline.checkout"),
         patch("pipeline.require_cuda_gpu", return_value=("Tesla T4", "75")),
+        # The shared libraries a cached binary links against are installed before `ldd` checks it.
+        patch("pipeline.require_build_dependencies") as dependencies,
         patch("pipeline.build_tag", return_value="darknet-tag"),
         patch("pipeline.binary_links_resolve", return_value=True),
         patch("pipeline.run") as run,
@@ -233,6 +235,7 @@ def test_setup_restores_cached_build_instead_of_compiling(paths: Paths) -> None:
         pipeline.setup(paths)
     assert paths.darknet.read_bytes() == b"binary"
     assert (paths.darknet_install / "lib" / "libdarknet.so").read_bytes() == b"binary"
+    dependencies.assert_called_once_with()
     run.assert_not_called()
 
 
